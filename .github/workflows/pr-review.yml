@@ -6,20 +6,22 @@ name: PR Review (Reusable)
 # 1. Copy consumer-template/pr-review.yml into your repo's .github/workflows/
 # 2. That's it — the review logic lives here, updates are automatic.
 #
-# REQUIRED ORG-LEVEL SECRETS (set once by admin, shared by all repos):
-#   ANTHROPIC_API_KEY  — Claude API key
-#   GHE_PAT            — GitHub Enterprise PAT (repo + read:org scope)
-#   JIRA_PAT           — Jira personal access token
-#   WIKI_TOKEN         — Confluence token (base64: email:api_token)
+# REQUIRED ORG-LEVEL SECRETS (set once by admin):
+#   GHE_PAT      — GitHub Enterprise PAT (repo scope)
+#   JIRA_PAT     — Jira personal access token
+#   WIKI_TOKEN   — Confluence token (base64: email:api_token)
+#
+# NO ANTHROPIC API KEY NEEDED — Claude CLI is pre-installed and authenticated
+# on the self-hosted runner. Whoever sets up the runner just runs `claude login`
+# once.
 #
 # OPTIONAL ORG/REPO VARIABLES (override defaults if your setup differs):
-#   GHE_API_URL        — GitHub API base URL  (default: https://git.corp.adobe.com/api/v3)
-#   WIKI_HOST          — Confluence host      (default: wiki.corp.adobe.com)
-#   JIRA_EMAIL_DOMAIN  — Email domain         (default: @adobe.com)
+#   GHE_API_URL       — GitHub API base URL  (default: https://git.corp.adobe.com/api/v3)
+#   WIKI_HOST         — Confluence host      (default: wiki.corp.adobe.com)
+#   JIRA_EMAIL_DOMAIN — Email domain         (default: @adobe.com)
 # ─────────────────────────────────────────────────────────────────────────────
 
 on:
-  # Called by consumer repos via: uses: partner-center/vipmp-skills/.github/workflows/pr-review.yml@main
   workflow_call:
     inputs:
       pr_number:
@@ -35,7 +37,6 @@ on:
         required: false
         type: number
         default: 0
-      # Optional overrides — use when your team's setup differs from defaults
       ghe_api_url:
         description: GitHub Enterprise API base URL
         required: false
@@ -51,14 +52,7 @@ on:
         required: false
         type: string
         default: '@adobe.com'
-      runner:
-        description: Runner label to use (e.g. ubuntu-latest or self-hosted)
-        required: false
-        type: string
-        default: ubuntu-latest
     secrets:
-      ANTHROPIC_API_KEY:
-        required: true
       GHE_PAT:
         required: true
       JIRA_PAT:
@@ -66,7 +60,6 @@ on:
       WIKI_TOKEN:
         required: true
 
-  # Also triggerable manually from the Actions UI on vipmp-skills itself
   workflow_dispatch:
     inputs:
       pr_number:
@@ -97,7 +90,9 @@ permissions:
 
 jobs:
   review:
-    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    # Self-hosted runner — Claude CLI is pre-installed and authenticated here.
+    # No API key needed. Runner setup: install claude cli + run `claude login` once.
+    runs-on: self-hosted
 
     steps:
       # ── 👀 React so team knows it's running ────────────────────────────────
@@ -119,19 +114,14 @@ jobs:
           repository: partner-center/vipmp-skills
           token: ${{ secrets.GHE_PAT }}
 
-      # ── Node.js + install MCP server runtime dependencies ──────────────────
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-
+      # ── Install MCP server runtime dependencies ────────────────────────────
       - name: Install MCP server dependencies
         run: |
           cd mcp-servers/corp-github && npm ci --omit=dev --silent && cd -
           cd mcp-servers/corp-jira   && npm ci --omit=dev --silent && cd -
           cd mcp-servers/adobe-wiki  && npm ci --omit=dev --silent && cd -
 
-      # ── Write .env files — MCP servers read credentials from .env ──────────
+      # ── Write .env files for each MCP server ──────────────────────────────
       - name: Configure MCP credentials
         env:
           GHE_API_URL: ${{ inputs.ghe_api_url || 'https://git.corp.adobe.com/api/v3' }}
@@ -150,11 +140,7 @@ jobs:
             "${{ secrets.WIKI_TOKEN }}" "${WIKI_HOST}" \
             > mcp-servers/adobe-wiki/.env
 
-      # ── Install Claude CLI ──────────────────────────────────────────────────
-      - name: Install Claude CLI
-        run: npm install -g @anthropic-ai/claude-code --silent
-
-      # ── Create MCP config ───────────────────────────────────────────────────
+      # ── Create MCP config ──────────────────────────────────────────────────
       - name: Create MCP config
         run: |
           WORKSPACE=$(pwd)
@@ -177,10 +163,9 @@ jobs:
           }
           EOF
 
-      # ── Run Claude CLI — it uses MCPs to fetch, review, and post ───────────
+      # ── Run Claude CLI — uses pre-authenticated session on this runner ─────
       - name: Review PR with Claude
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           PR_NUMBER: ${{ inputs.pr_number }}
           REPO: ${{ inputs.repo }}
         run: |
@@ -194,8 +179,8 @@ jobs:
              - Jira ticket (2-10 uppercase letters + dash + digits, e.g. VIPMP-123)
              - Wiki/Confluence link (URL containing 'wiki.corp.adobe.com')
           4. If Jira ticket found → use corp-jira MCP to fetch the ticket title and acceptance criteria.
-          5. If wiki link found → use wiki MCP to fetch the page content and extract: purpose, design decisions, scope.
-          6. Use corp-github MCP to read key changed files. Check for: bugs, security issues, breaking changes, whether code matches Jira/wiki intent.
+          5. If wiki link found → use wiki MCP to fetch the page content.
+          6. Use corp-github MCP to read key changed files. Check for bugs, security issues, breaking changes, and whether code matches Jira/wiki intent.
           7. Post a review comment on the PR using corp-github MCP in this format:
 
           ## PR Review
@@ -227,10 +212,10 @@ jobs:
 
           ### Verdict
           **APPROVE** / **REQUEST CHANGES** / **COMMENT**
-          [One sentence reason. MUST be REQUEST CHANGES if Jira or Wiki is missing.]
+          [One sentence. MUST be REQUEST CHANGES if Jira or Wiki is missing.]
 
           ---
-          *Reviewed by Claude CLI + Adobe MCPs · triggered via /review*
+          *Reviewed by Claude CLI + Adobe MCPs · /review*
 
           Post the comment via corp-github MCP. Do not just print it.
           " \
