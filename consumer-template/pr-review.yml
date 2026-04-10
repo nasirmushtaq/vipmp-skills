@@ -1,8 +1,20 @@
 name: PR Review
 
-# Drop this file into .github/workflows/ in any repo.
-# Requires 4 org-level secrets (set once by admin — see vipmp-skills README).
-# Usage: comment /review on any PR.
+# ─────────────────────────────────────────────────────────────────────────────
+# SETUP (one-time per repo/org):
+#
+# 1. Copy this file to .github/workflows/pr-review.yml in your repo.
+#
+# 2. Add these as org-level secrets (Settings → Secrets → Actions):
+#    - ANTHROPIC_API_KEY   Claude API key
+#    - GHE_PAT             GitHub Enterprise PAT (repo scope)
+#    - JIRA_PAT            Jira personal access token
+#    - WIKI_TOKEN          Confluence token (base64: email:api_token)
+#
+# 3. Trigger: comment /review on any PR.
+#
+# OPTIONAL — uncomment the `with:` block below to override defaults.
+# ─────────────────────────────────────────────────────────────────────────────
 
 on:
   issue_comment:
@@ -21,4 +33,9 @@ jobs:
       pr_number: ${{ github.event.issue.number }}
       repo: ${{ github.repository }}
       comment_id: ${{ github.event.comment.id }}
+      # ── Uncomment and change only if your setup differs from Adobe defaults ──
+      # ghe_api_url: https://git.corp.adobe.com/api/v3
+      # wiki_host: wiki.corp.adobe.com
+      # jira_email_domain: '@adobe.com'
+      # runner: ubuntu-latest          # or: self-hosted
     secrets: inherit

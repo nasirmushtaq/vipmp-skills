@@ -1,23 +1,25 @@
 name: PR Review (Reusable)
 
 # ─────────────────────────────────────────────────────────────────────────────
-# REUSABLE WORKFLOW — called by any team repo via:
+# HOW TO USE IN ANY TEAM REPO
+# ─────────────────────────────────────────────────────────────────────────────
+# 1. Copy consumer-template/pr-review.yml into your repo's .github/workflows/
+# 2. That's it — the review logic lives here, updates are automatic.
 #
-#   uses: partner-center/vipmp-skills/.github/workflows/pr-review.yml@main
-#   with:
-#     pr_number: ${{ github.event.issue.number }}
-#     repo: ${{ github.repository }}
-#     comment_id: ${{ github.event.comment.id }}
-#   secrets: inherit
-#
-# Required org-level secrets (set once by admin, inherited by all repos):
+# REQUIRED ORG-LEVEL SECRETS (set once by admin, shared by all repos):
 #   ANTHROPIC_API_KEY  — Claude API key
 #   GHE_PAT            — GitHub Enterprise PAT (repo + read:org scope)
 #   JIRA_PAT           — Jira personal access token
-#   WIKI_TOKEN         — Confluence token (base64: user:token)
+#   WIKI_TOKEN         — Confluence token (base64: email:api_token)
+#
+# OPTIONAL ORG/REPO VARIABLES (override defaults if your setup differs):
+#   GHE_API_URL        — GitHub API base URL  (default: https://git.corp.adobe.com/api/v3)
+#   WIKI_HOST          — Confluence host      (default: wiki.corp.adobe.com)
+#   JIRA_EMAIL_DOMAIN  — Email domain         (default: @adobe.com)
 # ─────────────────────────────────────────────────────────────────────────────
 
 on:
+  # Called by consumer repos via: uses: partner-center/vipmp-skills/.github/workflows/pr-review.yml@main
   workflow_call:
     inputs:
       pr_number:
@@ -29,10 +31,31 @@ on:
         required: true
         type: string
       comment_id:
-        description: ID of the /review trigger comment (for reactions)
+        description: ID of the /review trigger comment (for emoji reactions)
         required: false
         type: number
         default: 0
+      # Optional overrides — use when your team's setup differs from defaults
+      ghe_api_url:
+        description: GitHub Enterprise API base URL
+        required: false
+        type: string
+        default: https://git.corp.adobe.com/api/v3
+      wiki_host:
+        description: Confluence/Wiki host
+        required: false
+        type: string
+        default: wiki.corp.adobe.com
+      jira_email_domain:
+        description: Email domain appended to github.actor for Jira auth
+        required: false
+        type: string
+        default: '@adobe.com'
+      runner:
+        description: Runner label to use (e.g. ubuntu-latest or self-hosted)
+        required: false
+        type: string
+        default: ubuntu-latest
     secrets:
       ANTHROPIC_API_KEY:
         required: true
@@ -43,6 +66,30 @@ on:
       WIKI_TOKEN:
         required: true
 
+  # Also triggerable manually from the Actions UI on vipmp-skills itself
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: PR number to review
+        required: true
+        type: number
+      repo:
+        description: Repository in owner/repo format (e.g. partner-center/vipmp)
+        required: true
+        type: string
+      ghe_api_url:
+        description: GitHub Enterprise API base URL
+        required: false
+        default: https://git.corp.adobe.com/api/v3
+      wiki_host:
+        description: Confluence/Wiki host
+        required: false
+        default: wiki.corp.adobe.com
+      jira_email_domain:
+        description: Email domain for Jira auth
+        required: false
+        default: '@adobe.com'
+
 permissions:
   pull-requests: write
   issues: write
@@ -50,17 +97,19 @@ permissions:
 
 jobs:
   review:
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
 
     steps:
-      # ── 👀 React so the team knows the review is running ───────────────────
+      # ── 👀 React so team knows it's running ────────────────────────────────
       - name: React with eyes
         if: inputs.comment_id != 0
+        env:
+          GHE_API_URL: ${{ inputs.ghe_api_url || 'https://git.corp.adobe.com/api/v3' }}
         run: |
           curl -s -X POST \
             -H "Authorization: Bearer ${{ secrets.GHE_PAT }}" \
             -H "Accept: application/vnd.github.v3+json" \
-            "https://git.corp.adobe.com/api/v3/repos/${{ inputs.repo }}/issues/comments/${{ inputs.comment_id }}/reactions" \
+            "${GHE_API_URL}/repos/${{ inputs.repo }}/issues/comments/${{ inputs.comment_id }}/reactions" \
             -d '{"content":"eyes"}'
 
       # ── Checkout vipmp-skills — contains the built MCP servers ─────────────
@@ -70,7 +119,7 @@ jobs:
           repository: partner-center/vipmp-skills
           token: ${{ secrets.GHE_PAT }}
 
-      # ── Node.js + install production deps for each MCP server ──────────────
+      # ── Node.js + install MCP server runtime dependencies ──────────────────
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -82,30 +131,30 @@ jobs:
           cd mcp-servers/corp-jira   && npm ci --omit=dev --silent && cd -
           cd mcp-servers/adobe-wiki  && npm ci --omit=dev --silent && cd -
 
-      # ── Write .env files — MCP servers load credentials this way ───────────
-      - name: Configure MCP server credentials
+      # ── Write .env files — MCP servers read credentials from .env ──────────
+      - name: Configure MCP credentials
+        env:
+          GHE_API_URL: ${{ inputs.ghe_api_url || 'https://git.corp.adobe.com/api/v3' }}
+          WIKI_HOST: ${{ inputs.wiki_host || 'wiki.corp.adobe.com' }}
+          JIRA_DOMAIN: ${{ inputs.jira_email_domain || '@adobe.com' }}
         run: |
-          cat > mcp-servers/corp-github/.env << 'ENVEOF'
-          GITHUB_PERSONAL_ACCESS_TOKEN=${{ secrets.GHE_PAT }}
-          GITHUB_API_BASE_URL=https://git.corp.adobe.com/api/v3
-          ENVEOF
+          printf "GITHUB_PERSONAL_ACCESS_TOKEN=%s\nGITHUB_API_BASE_URL=%s\n" \
+            "${{ secrets.GHE_PAT }}" "${GHE_API_URL}" \
+            > mcp-servers/corp-github/.env
 
-          cat > mcp-servers/corp-jira/.env << 'ENVEOF'
-          JIRA_PERSONAL_ACCESS_TOKEN=${{ secrets.JIRA_PAT }}
-          JIRA_EMAIL=${{ github.actor }}@adobe.com
-          ENVEOF
+          printf "JIRA_PERSONAL_ACCESS_TOKEN=%s\nJIRA_EMAIL=%s%s\n" \
+            "${{ secrets.JIRA_PAT }}" "${{ github.actor }}" "${JIRA_DOMAIN}" \
+            > mcp-servers/corp-jira/.env
 
-          cat > mcp-servers/adobe-wiki/.env << 'ENVEOF'
-          WIKI_MCP_TOKEN=${{ secrets.WIKI_TOKEN }}
-          WIKI_MCP_HOST=wiki.corp.adobe.com
-          WIKI_MCP_EXTRACT_ASSETS=false
-          ENVEOF
+          printf "WIKI_MCP_TOKEN=%s\nWIKI_MCP_HOST=%s\nWIKI_MCP_EXTRACT_ASSETS=false\n" \
+            "${{ secrets.WIKI_TOKEN }}" "${WIKI_HOST}" \
+            > mcp-servers/adobe-wiki/.env
 
       # ── Install Claude CLI ──────────────────────────────────────────────────
       - name: Install Claude CLI
         run: npm install -g @anthropic-ai/claude-code --silent
 
-      # ── Create MCP config pointing to the local server builds ──────────────
+      # ── Create MCP config ───────────────────────────────────────────────────
       - name: Create MCP config
         run: |
           WORKSPACE=$(pwd)
@@ -128,7 +177,7 @@ jobs:
           }
           EOF
 
-      # ── Run Claude CLI — uses MCPs to fetch, review, and post ──────────────
+      # ── Run Claude CLI — it uses MCPs to fetch, review, and post ───────────
       - name: Review PR with Claude
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -136,18 +185,18 @@ jobs:
           REPO: ${{ inputs.repo }}
         run: |
           claude -p "
-          Review pull request #${PR_NUMBER} in the repository ${REPO} on Adobe GitHub Enterprise (git.corp.adobe.com).
+          Review pull request #${PR_NUMBER} in the repository ${REPO} on Adobe GitHub Enterprise.
 
           Steps:
-          1. Use corp-github MCP to fetch the PR details: title, body/description, author, head/base branch.
-          2. Use corp-github MCP to fetch the list of changed files.
-          3. Check the PR description for:
-             - A Jira ticket (pattern: 2-10 uppercase letters, dash, digits — e.g. VIPMP-123)
-             - A wiki/Confluence link (URL containing wiki.corp.adobe.com)
-          4. If a Jira ticket is found: use corp-jira MCP to fetch the ticket and get its title and acceptance criteria.
-          5. If a wiki link is found: use wiki MCP to fetch the page content.
-          6. Review key changed files via corp-github MCP — look for bugs, security issues, breaking changes, and whether the code matches the Jira/wiki intent.
-          7. Post a review comment on the PR using corp-github MCP in this exact format:
+          1. Use corp-github MCP to get PR details: title, description, author, branches.
+          2. Use corp-github MCP to get the list of changed files.
+          3. Scan the PR description for:
+             - Jira ticket (2-10 uppercase letters + dash + digits, e.g. VIPMP-123)
+             - Wiki/Confluence link (URL containing 'wiki.corp.adobe.com')
+          4. If Jira ticket found → use corp-jira MCP to fetch the ticket title and acceptance criteria.
+          5. If wiki link found → use wiki MCP to fetch the page content and extract: purpose, design decisions, scope.
+          6. Use corp-github MCP to read key changed files. Check for: bugs, security issues, breaking changes, whether code matches Jira/wiki intent.
+          7. Post a review comment on the PR using corp-github MCP in this format:
 
           ## PR Review
 
@@ -157,33 +206,33 @@ jobs:
           | Jira Ticket | ✅/❌ | ticket ID + title, or NOT FOUND |
           | Wiki / Design Doc | ✅/❌ | link, or NOT FOUND |
 
-          [If any check fails: ⚠️ Missing items must be added to the PR description before merging.]
+          [If any check fails: ⚠️ Add missing items to the PR description before merging.]
 
           ---
 
           ### Summary
-          [2-3 sentences on what the PR does]
+          [2-3 sentences: what this PR does]
 
           ---
 
           ### Blocking Issues
-          [**\`filename\`** — description of issue. Or: None found.]
+          [**\`filename\`** — issue description. Or: None found.]
 
           ---
 
           ### Suggestions
-          [Non-blocking improvements. Or: None.]
+          [Non-blocking. Or: None.]
 
           ---
 
           ### Verdict
           **APPROVE** / **REQUEST CHANGES** / **COMMENT**
-          [One sentence. MUST be REQUEST CHANGES if Jira or Wiki is missing.]
+          [One sentence reason. MUST be REQUEST CHANGES if Jira or Wiki is missing.]
 
           ---
-          *Reviewed by Claude CLI · /review*
+          *Reviewed by Claude CLI + Adobe MCPs · triggered via /review*
 
-          Rules: verdict is REQUEST CHANGES if Jira or Wiki link is missing. Post the comment using corp-github MCP — do not just print it.
+          Post the comment via corp-github MCP. Do not just print it.
           " \
             --mcp-config mcp-config.json \
             --dangerously-skip-permissions
@@ -191,24 +240,28 @@ jobs:
       # ── ✅ / ❌ reactions ────────────────────────────────────────────────────
       - name: React with success
         if: success() && inputs.comment_id != 0
+        env:
+          GHE_API_URL: ${{ inputs.ghe_api_url || 'https://git.corp.adobe.com/api/v3' }}
         run: |
           curl -s -X POST \
             -H "Authorization: Bearer ${{ secrets.GHE_PAT }}" \
             -H "Accept: application/vnd.github.v3+json" \
-            "https://git.corp.adobe.com/api/v3/repos/${{ inputs.repo }}/issues/comments/${{ inputs.comment_id }}/reactions" \
+            "${GHE_API_URL}/repos/${{ inputs.repo }}/issues/comments/${{ inputs.comment_id }}/reactions" \
             -d '{"content":"+1"}'
 
-      - name: React with failure and post error comment
+      - name: React with failure
         if: failure() && inputs.comment_id != 0
+        env:
+          GHE_API_URL: ${{ inputs.ghe_api_url || 'https://git.corp.adobe.com/api/v3' }}
         run: |
           curl -s -X POST \
             -H "Authorization: Bearer ${{ secrets.GHE_PAT }}" \
             -H "Accept: application/vnd.github.v3+json" \
-            "https://git.corp.adobe.com/api/v3/repos/${{ inputs.repo }}/issues/comments/${{ inputs.comment_id }}/reactions" \
+            "${GHE_API_URL}/repos/${{ inputs.repo }}/issues/comments/${{ inputs.comment_id }}/reactions" \
             -d '{"content":"-1"}'
 
           curl -s -X POST \
             -H "Authorization: Bearer ${{ secrets.GHE_PAT }}" \
             -H "Accept: application/vnd.github.v3+json" \
-            "https://git.corp.adobe.com/api/v3/repos/${{ inputs.repo }}/issues/${{ inputs.pr_number }}/comments" \
+            "${GHE_API_URL}/repos/${{ inputs.repo }}/issues/${{ inputs.pr_number }}/comments" \
             -d '{"body":"❌ PR review failed. Check the Actions workflow run for details."}'

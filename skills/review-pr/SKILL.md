@@ -8,6 +8,25 @@ trigger: /review-pr
 
 Review a GitHub pull request on demand. Validates that the PR description contains a Jira ticket and wiki/Confluence link, fetches wiki content if present, reviews the code diff, and posts a structured review comment.
 
+## Team Setup (one-time per person)
+
+```bash
+# Clone the skills repo
+git clone git@git.corp.adobe.com:partner-center/vipmp-skills.git
+
+# Link the skill into Claude Code
+ln -s ~/path/to/vipmp-skills/skills/review-pr ~/.claude/skills/review-pr
+```
+
+Then add this to your `~/.claude/CLAUDE.md`:
+```
+# review-pr
+- **review-pr** - on-demand PR reviewer. Trigger: `/review-pr`
+When the user types `/review-pr`, invoke the Skill tool with `skill: "review-pr"` before doing anything else.
+```
+
+Requires: GitHub MCP, Jira MCP, and Wiki MCP configured in your `~/.claude/settings.json`.
+
 ## Usage
 
 ```
