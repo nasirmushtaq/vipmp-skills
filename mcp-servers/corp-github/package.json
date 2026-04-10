@@ -1,0 +1,36 @@
+{
+  "name": "@modelcontextprotocol/server-corp-github",
+  "version": "0.1.0",
+  "description": "MCP server for using Adobe's corporate GitHub API",
+  "license": "Adobe Confidential",
+  "author": "pzhang@adobe.com",
+  "type": "module",
+  "bin": {
+    "mcp-server-corp-github": "dist/index.js"
+  },
+  "engines": {
+    "node": ">=16.19.0"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc && shx cp .env dist/ && shx chmod +x dist/*.js",
+    "prepare": "npm run build",
+    "watch": "tsc --watch"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "@types/node": "^22",
+    "dotenv": "^16.4.7",
+    "playwright": "^1.52.0",
+    "undici": "^7.9.0",
+    "universal-user-agent": "^7.0.2",
+    "zod": "^3.22.4",
+    "zod-to-json-schema": "^3.23.5"
+  },
+  "devDependencies": {
+    "shx": "^0.3.4",
+    "typescript": "^5.6.2"
+  }
+}

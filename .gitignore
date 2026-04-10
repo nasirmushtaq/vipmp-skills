@@ -1,0 +1,5 @@
+node_modules/
+mcp-servers/**/.env
+mcp-servers/**/dist/.env
+mcp-config.json
+*.env

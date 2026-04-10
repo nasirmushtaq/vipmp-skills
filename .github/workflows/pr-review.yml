@@ -1,0 +1,214 @@
+name: PR Review (Reusable)
+
+# ─────────────────────────────────────────────────────────────────────────────
+# REUSABLE WORKFLOW — called by any team repo via:
+#
+#   uses: partner-center/vipmp-skills/.github/workflows/pr-review.yml@main
+#   with:
+#     pr_number: ${{ github.event.issue.number }}
+#     repo: ${{ github.repository }}
+#     comment_id: ${{ github.event.comment.id }}
+#   secrets: inherit
+#
+# Required org-level secrets (set once by admin, inherited by all repos):
+#   ANTHROPIC_API_KEY  — Claude API key
+#   GHE_PAT            — GitHub Enterprise PAT (repo + read:org scope)
+#   JIRA_PAT           — Jira personal access token
+#   WIKI_TOKEN         — Confluence token (base64: user:token)
+# ─────────────────────────────────────────────────────────────────────────────
+
+on:
+  workflow_call:
+    inputs:
+      pr_number:
+        description: PR number to review
+        required: true
+        type: number
+      repo:
+        description: Repository in owner/repo format
+        required: true
+        type: string
+      comment_id:
+        description: ID of the /review trigger comment (for reactions)
+        required: false
+        type: number
+        default: 0
+    secrets:
+      ANTHROPIC_API_KEY:
+        required: true
+      GHE_PAT:
+        required: true
+      JIRA_PAT:
+        required: true
+      WIKI_TOKEN:
+        required: true
+
+permissions:
+  pull-requests: write
+  issues: write
+  contents: read
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+
+    steps:
+      # ── 👀 React so the team knows the review is running ───────────────────
+      - name: React with eyes
+        if: inputs.comment_id != 0
+        run: |
+          curl -s -X POST \
+            -H "Authorization: Bearer ${{ secrets.GHE_PAT }}" \
+            -H "Accept: application/vnd.github.v3+json" \
+            "https://git.corp.adobe.com/api/v3/repos/${{ inputs.repo }}/issues/comments/${{ inputs.comment_id }}/reactions" \
+            -d '{"content":"eyes"}'
+
+      # ── Checkout vipmp-skills — contains the built MCP servers ─────────────
+      - name: Checkout vipmp-skills
+        uses: actions/checkout@v4
+        with:
+          repository: partner-center/vipmp-skills
+          token: ${{ secrets.GHE_PAT }}
+
+      # ── Node.js + install production deps for each MCP server ──────────────
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install MCP server dependencies
+        run: |
+          cd mcp-servers/corp-github && npm ci --omit=dev --silent && cd -
+          cd mcp-servers/corp-jira   && npm ci --omit=dev --silent && cd -
+          cd mcp-servers/adobe-wiki  && npm ci --omit=dev --silent && cd -
+
+      # ── Write .env files — MCP servers load credentials this way ───────────
+      - name: Configure MCP server credentials
+        run: |
+          cat > mcp-servers/corp-github/.env << 'ENVEOF'
+          GITHUB_PERSONAL_ACCESS_TOKEN=${{ secrets.GHE_PAT }}
+          GITHUB_API_BASE_URL=https://git.corp.adobe.com/api/v3
+          ENVEOF
+
+          cat > mcp-servers/corp-jira/.env << 'ENVEOF'
+          JIRA_PERSONAL_ACCESS_TOKEN=${{ secrets.JIRA_PAT }}
+          JIRA_EMAIL=${{ github.actor }}@adobe.com
+          ENVEOF
+
+          cat > mcp-servers/adobe-wiki/.env << 'ENVEOF'
+          WIKI_MCP_TOKEN=${{ secrets.WIKI_TOKEN }}
+          WIKI_MCP_HOST=wiki.corp.adobe.com
+          WIKI_MCP_EXTRACT_ASSETS=false
+          ENVEOF
+
+      # ── Install Claude CLI ──────────────────────────────────────────────────
+      - name: Install Claude CLI
+        run: npm install -g @anthropic-ai/claude-code --silent
+
+      # ── Create MCP config pointing to the local server builds ──────────────
+      - name: Create MCP config
+        run: |
+          WORKSPACE=$(pwd)
+          cat > mcp-config.json << EOF
+          {
+            "mcpServers": {
+              "corp-github": {
+                "command": "node",
+                "args": ["${WORKSPACE}/mcp-servers/corp-github/dist/index.js"]
+              },
+              "corp-jira": {
+                "command": "node",
+                "args": ["${WORKSPACE}/mcp-servers/corp-jira/dist/index.js"]
+              },
+              "wiki": {
+                "command": "node",
+                "args": ["${WORKSPACE}/mcp-servers/adobe-wiki/dist/index.js"]
+              }
+            }
+          }
+          EOF
+
+      # ── Run Claude CLI — uses MCPs to fetch, review, and post ──────────────
+      - name: Review PR with Claude
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          REPO: ${{ inputs.repo }}
+        run: |
+          claude -p "
+          Review pull request #${PR_NUMBER} in the repository ${REPO} on Adobe GitHub Enterprise (git.corp.adobe.com).
+
+          Steps:
+          1. Use corp-github MCP to fetch the PR details: title, body/description, author, head/base branch.
+          2. Use corp-github MCP to fetch the list of changed files.
+          3. Check the PR description for:
+             - A Jira ticket (pattern: 2-10 uppercase letters, dash, digits — e.g. VIPMP-123)
+             - A wiki/Confluence link (URL containing wiki.corp.adobe.com)
+          4. If a Jira ticket is found: use corp-jira MCP to fetch the ticket and get its title and acceptance criteria.
+          5. If a wiki link is found: use wiki MCP to fetch the page content.
+          6. Review key changed files via corp-github MCP — look for bugs, security issues, breaking changes, and whether the code matches the Jira/wiki intent.
+          7. Post a review comment on the PR using corp-github MCP in this exact format:
+
+          ## PR Review
+
+          ### Checklist
+          | Check | Status | Detail |
+          |-------|--------|--------|
+          | Jira Ticket | ✅/❌ | ticket ID + title, or NOT FOUND |
+          | Wiki / Design Doc | ✅/❌ | link, or NOT FOUND |
+
+          [If any check fails: ⚠️ Missing items must be added to the PR description before merging.]
+
+          ---
+
+          ### Summary
+          [2-3 sentences on what the PR does]
+
+          ---
+
+          ### Blocking Issues
+          [**\`filename\`** — description of issue. Or: None found.]
+
+          ---
+
+          ### Suggestions
+          [Non-blocking improvements. Or: None.]
+
+          ---
+
+          ### Verdict
+          **APPROVE** / **REQUEST CHANGES** / **COMMENT**
+          [One sentence. MUST be REQUEST CHANGES if Jira or Wiki is missing.]
+
+          ---
+          *Reviewed by Claude CLI · /review*
+
+          Rules: verdict is REQUEST CHANGES if Jira or Wiki link is missing. Post the comment using corp-github MCP — do not just print it.
+          " \
+            --mcp-config mcp-config.json \
+            --dangerously-skip-permissions
+
+      # ── ✅ / ❌ reactions ────────────────────────────────────────────────────
+      - name: React with success
+        if: success() && inputs.comment_id != 0
+        run: |
+          curl -s -X POST \
+            -H "Authorization: Bearer ${{ secrets.GHE_PAT }}" \
+            -H "Accept: application/vnd.github.v3+json" \
+            "https://git.corp.adobe.com/api/v3/repos/${{ inputs.repo }}/issues/comments/${{ inputs.comment_id }}/reactions" \
+            -d '{"content":"+1"}'
+
+      - name: React with failure and post error comment
+        if: failure() && inputs.comment_id != 0
+        run: |
+          curl -s -X POST \
+            -H "Authorization: Bearer ${{ secrets.GHE_PAT }}" \
+            -H "Accept: application/vnd.github.v3+json" \
+            "https://git.corp.adobe.com/api/v3/repos/${{ inputs.repo }}/issues/comments/${{ inputs.comment_id }}/reactions" \
+            -d '{"content":"-1"}'
+
+          curl -s -X POST \
+            -H "Authorization: Bearer ${{ secrets.GHE_PAT }}" \
+            -H "Accept: application/vnd.github.v3+json" \
+            "https://git.corp.adobe.com/api/v3/repos/${{ inputs.repo }}/issues/${{ inputs.pr_number }}/comments" \
+            -d '{"body":"❌ PR review failed. Check the Actions workflow run for details."}'
